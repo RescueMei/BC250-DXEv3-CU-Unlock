@@ -1,0 +1,38 @@
+[Defines]
+  INF_VERSION                    = 0x0001001A
+  BASE_NAME                      = MeiMeiDXEv3_SMU_CU_Unlock
+  FILE_GUID                      = 6f1c9a24-3d58-4e7b-a2c1-9f0d6b8e4417
+  MODULE_TYPE                    = DXE_DRIVER
+  VERSION_STRING                 = 0.1
+  ENTRY_POINT                    = BC250DXEv3SMUCuUnlockEntryPoint
+
+[Sources]
+  BC250DXEv3SMUCuUnlockDxe.c
+  Bc250Smu.c
+  Bc250Smu.h
+  CuPayload.h
+  CuMeta.h
+
+[Packages]
+  MdePkg/MdePkg.dec
+  BC250DXEv3SMUCuUnlockPkg/BC250DXEv3SMUCuUnlockPkg.dec
+
+[LibraryClasses]
+  BaseLib
+  BaseMemoryLib
+  CacheMaintenanceLib
+  DebugLib
+  MemoryAllocationLib
+  PciSegmentLib
+  TimerLib
+  UefiBootServicesTableLib
+  UefiDriverEntryPoint
+  UefiRuntimeServicesTableLib
+
+[Protocols]
+  gMeiMeiDXEv3CuUnlockProtocolGuid
+  gMeiMeiDXEv3SmuUnlockProtocolGuid
+
+[Depex]
+  gEfiVariableArchProtocolGuid AND
+  gMeiMeiDXEv3SmuUnlockProtocolGuid

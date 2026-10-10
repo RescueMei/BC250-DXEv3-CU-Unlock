@@ -1,0 +1,636 @@
+/** @file
+  BC250DXEv3SMUCuUnlockDxe.c
+
+  BC-250 DXEv3 GPU CU unlock.
+
+  Stages a native Xtensa payload (CuPayload.h) into free SMU SRAM just above the
+  SMU governor payload and:
+
+    * patches the firmware GPU-startup branch at SMU 0x2C28C to jump into the
+      payload footer, which programs the per-bank GC WGP masks at the correct
+      point (deploy / restore); and
+    * installs the payload service entry into a free SMU tick-handler slot so
+      the driver can synchronously snapshot / restore the factory GC registers.
+
+  Factory baseline learning mirrors BC250-DXEv3-SMU-Core-Unlock: a one-shot
+  cold boot is requested the first time a non-factory profile is selected, and
+  the clean registers are captured and persisted (with a CRC-32 fingerprint).
+
+  The GC registers live in the SMU-local address space and are banked through
+  GRBM_GFX_INDEX; the payload performs all of those accesses.
+
+  Copyright (C) 2026 RescueMei
+  SPDX-License-Identifier: MIT
+**/
+
+#include <Uefi.h>
+
+#include <Library/BaseLib.h>
+#include <Library/BaseMemoryLib.h>
+#include <Library/DebugLib.h>
+#include <Library/MemoryAllocationLib.h>
+#include <Library/UefiBootServicesTableLib.h>
+#include <Library/UefiRuntimeServicesTableLib.h>
+
+#include <BC250ColdBoot.h>
+#include <MeiMeiDXEv3CuConfigVar.h>
+#include <MeiMeiDXEv3CuUnlockProtocol.h>
+
+#include "Bc250Smu.h"
+#include "CuPayload.h"
+#include "CuMeta.h"
+
+//
+// Shared MeiMeiDXEv3 configuration variable vendor GUID.
+//
+EFI_GUID  gMeiMeiDXEv3ConfigVarGuid =
+  { 0x49CC168D, 0xE8B0, 0x4613, { 0xA8, 0x07, 0x16, 0x96, 0x99, 0x86, 0x72, 0x6F } };
+
+STATIC EFI_GUID  gBc250ColdBootVendorGuid = BC250_COLD_BOOT_VENDOR_GUID;
+
+STATIC CONST CHAR16  mColdBootRequestMessage[] =
+  L"Performing one-time cold reboot to learn factory GPU configuration.";
+
+//
+// SMU command-block layout (must match payload/src/cu_layout.h and cu_state.h).
+//
+#define CU_STATE_ADDR  0x0003BC00U
+#define CU_STATE_OFF   0x000140U
+#define CU_STATE_BASE  (CU_STATE_ADDR + CU_STATE_OFF)
+
+//
+// Firmware GPU-startup branch we patch, its original value and the continuation
+// the footer returns to (BIOS 3.00 / SMU 88.6.0).
+//
+#define CU_HOOK_ADDR     0x0002C28CU
+#define CU_HOOK_OLD      0x47D21D0CU
+#define CU_HOOK_CONT     0x0002C291U
+
+//
+// Tick-handler array (0xC700, 0x28 slots) and the slot the service entry uses.
+// The governor uses 0x1F; use 0x1E so both can coexist.
+//
+#define CU_TICK_ARRAY    0x0000C700U
+#define CU_TICK_SLOT     0x1EU
+#define CU_TICK_ADDR     (CU_TICK_ARRAY + 4U * CU_TICK_SLOT)
+
+#define CU_PAYLOAD_WORDS (sizeof (cu_payload) / sizeof (UINT32))
+#define CU_FOOTER_ENTRY  (CU_PAYLOAD_BASE + CU_FOOTER_ENTRY_OFFSET)
+#define CU_SERVICE_ENTRY (CU_PAYLOAD_BASE + CU_SERVICE_ENTRY_OFFSET)
+
+#define CU_DELAY_AFTER_SERVICE_US  20000U
+
+//
+// Command-block field offsets (see payload/src/cu_state.h).
+//
+#define CUS_MAGIC     0x00U
+#define CUS_VERSION   0x04U
+#define CUS_ENABLE    0x08U
+#define CUS_MODE      0x0CU
+#define CUS_MASKS     0x10U
+#define CUS_CAPTURE   0x20U
+#define CUS_CAPTURED  0x24U
+#define CUS_RESTORE   0x28U
+#define CUS_STATUS    0x2CU
+#define CUS_CC        0x30U
+#define CUS_SPI       0x40U
+#define CUS_RLC       0x50U
+#define CUS_USER      0x60U
+
+STATIC MEIMEIDXEV3_CU_UNLOCK_PROTOCOL  mCuProtocol;
+STATIC EFI_HANDLE                       mCuProtocolHandle = NULL;
+
+//
+// ---- NVRAM helpers -------------------------------------------------------
+//
+
+STATIC
+EFI_STATUS
+ReadConfig (
+  OUT CU_CONFIG  *Config
+  )
+{
+  EFI_STATUS  Status;
+  UINTN       Size;
+
+  ZeroMem (Config, sizeof (CU_CONFIG));
+  Size = sizeof (CU_CONFIG);
+
+  Status = gRT->GetVariable (MEIMEIDXEV3_CU_VAR_NAME, &gMeiMeiDXEv3ConfigVarGuid, NULL, &Size, Config);
+  if (Status == EFI_NOT_FOUND) {
+    Config->Version = MEIMEIDXEV3_CU_SCHEMA;
+    Config->Mode    = CU_UNLOCK_FACTORY;
+    return EFI_SUCCESS;
+  }
+  if (EFI_ERROR (Status) || Size != sizeof (CU_CONFIG) || Config->Version != MEIMEIDXEV3_CU_SCHEMA ||
+      Config->Mode > CU_UNLOCK_CUSTOM) {
+    ZeroMem (Config, sizeof (CU_CONFIG));
+    Config->Version = MEIMEIDXEV3_CU_SCHEMA;
+    Config->Mode    = CU_UNLOCK_FACTORY;
+  }
+  return EFI_SUCCESS;
+}
+
+STATIC
+EFI_STATUS
+WriteConfig (
+  IN CONST CU_CONFIG  *Config
+  )
+{
+  return gRT->SetVariable (MEIMEIDXEV3_CU_VAR_NAME, &gMeiMeiDXEv3ConfigVarGuid,
+                           MEIMEIDXEV3_CONFIG_VAR_ATTRIBUTES, sizeof (CU_CONFIG), (VOID *)Config);
+}
+
+STATIC
+EFI_STATUS
+ReadSingleByteVar (
+  IN  CHAR16   *Name,
+  OUT UINT8    *Value,
+  OUT BOOLEAN  *Found
+  )
+{
+  EFI_STATUS  Status;
+  UINTN       Size;
+
+  *Value = 0;
+  *Found = FALSE;
+  Size   = sizeof (UINT8);
+
+  Status = gRT->GetVariable (Name, &gMeiMeiDXEv3ConfigVarGuid, NULL, &Size, Value);
+  if (Status == EFI_NOT_FOUND) {
+    return EFI_SUCCESS;
+  }
+  if (EFI_ERROR (Status)) {
+    return Status;
+  }
+  *Found = TRUE;
+  return EFI_SUCCESS;
+}
+
+STATIC
+EFI_STATUS
+WriteSingleByteVar (
+  IN CHAR16  *Name,
+  IN UINT8   Value
+  )
+{
+  return gRT->SetVariable (Name, &gMeiMeiDXEv3ConfigVarGuid,
+                           MEIMEIDXEV3_CONFIG_VAR_ATTRIBUTES, sizeof (UINT8), &Value);
+}
+
+STATIC
+UINT32
+BaselineCrc (
+  IN CU_BASELINE  *Baseline
+  )
+{
+  UINT32      Previous;
+  UINT32      Crc;
+  EFI_STATUS  Status;
+
+  Previous = Baseline->Crc;
+  Baseline->Crc = 0;
+  Status = gBS->CalculateCrc32 (Baseline, sizeof (*Baseline), &Crc);
+  Baseline->Crc = Previous;
+  return EFI_ERROR (Status) ? 0 : Crc;
+}
+
+STATIC
+BOOLEAN
+BaselineValid (
+  IN CU_BASELINE  *Baseline
+  )
+{
+  UINTN  Index;
+
+  if (Baseline->Magic != MEIMEIDXEV3_CU_BASELINE_MAGIC ||
+      Baseline->Version != MEIMEIDXEV3_CU_BASELINE_VERSION ||
+      Baseline->Reserved != 0 ||
+      Baseline->Crc == 0 || Baseline->Crc != BaselineCrc (Baseline)) {
+    return FALSE;
+  }
+  for (Index = 0; Index < 4; Index++) {
+    if ((~((Baseline->Cc[Index] | Baseline->User[Index]) >> 16) & 0x1FU) == 0) {
+      return FALSE;
+    }
+  }
+  return TRUE;
+}
+
+STATIC
+INTN
+LoadBaseline (
+  OUT CU_BASELINE  *Baseline
+  )
+{
+  EFI_STATUS  Status;
+  UINTN       Size;
+  UINT32      Attr;
+
+  ZeroMem (Baseline, sizeof (*Baseline));
+  Size = sizeof (*Baseline);
+  Status = gRT->GetVariable (MEIMEIDXEV3_CU_BASELINE_VAR_NAME, &gMeiMeiDXEv3ConfigVarGuid,
+                             &Attr, &Size, Baseline);
+  if (Status == EFI_NOT_FOUND) {
+    return 0;
+  }
+  if (EFI_ERROR (Status) || Size != sizeof (*Baseline) || Attr != MEIMEIDXEV3_CONFIG_VAR_ATTRIBUTES ||
+      !BaselineValid (Baseline)) {
+    return -1;
+  }
+  return 1;
+}
+
+STATIC
+EFI_STATUS
+SaveBaseline (
+  IN CU_BASELINE  *Baseline
+  )
+{
+  return gRT->SetVariable (MEIMEIDXEV3_CU_BASELINE_VAR_NAME, &gMeiMeiDXEv3ConfigVarGuid,
+                           MEIMEIDXEV3_CONFIG_VAR_ATTRIBUTES, sizeof (*Baseline), (VOID *)Baseline);
+}
+
+//
+// ---- SMU command block ---------------------------------------------------
+//
+
+STATIC
+EFI_STATUS
+WriteState (
+  IN UINT32  Offset,
+  IN UINT32  Value
+  )
+{
+  return Bc250SmuWriteDwordVerified (CU_STATE_BASE + Offset, Value);
+}
+
+STATIC
+EFI_STATUS
+ReadState (
+  IN  UINT32  Offset,
+  OUT UINT32  *Value
+  )
+{
+  return Bc250SmuReadDword (CU_STATE_BASE + Offset, Value);
+}
+
+//
+// ---- Payload staging -----------------------------------------------------
+//
+
+STATIC
+EFI_STATUS
+VerifyRegionZero (
+  IN UINT32  Base,
+  IN UINT32  Words
+  )
+{
+  EFI_STATUS  Status;
+  UINT32      Index;
+  UINT32      Value;
+
+  for (Index = 0; Index < Words; Index++) {
+    Status = Bc250SmuReadDword (Base + Index * 4U, &Value);
+    if (EFI_ERROR (Status)) {
+      return Status;
+    }
+    if (Value != 0) {
+      DEBUG ((DEBUG_ERROR, "Bc250CuUnlock: region 0x%05x not zero @ +%u: 0x%08x\n",
+        Base, Index * 4U, Value));
+      return EFI_ABORTED;
+    }
+  }
+  return EFI_SUCCESS;
+}
+
+STATIC
+EFI_STATUS
+InjectPayload (VOID)
+{
+  EFI_STATUS  Status;
+  UINTN       Index;
+  UINT32      Dword;
+
+  for (Index = 0; Index < CU_PAYLOAD_WORDS; Index++) {
+    CopyMem (&Dword, cu_payload + Index * 4, sizeof (Dword));
+    Status = Bc250SmuWriteDwordVerified (CU_PAYLOAD_BASE + (UINT32)Index * 4U, Dword);
+    if (EFI_ERROR (Status)) {
+      DEBUG ((DEBUG_ERROR, "Bc250CuUnlock: payload write failed at word %u\n", (UINT32)Index));
+      return Status;
+    }
+  }
+  return EFI_SUCCESS;
+}
+
+STATIC
+UINT32
+ComputeJump (
+  IN UINT32  Pc,
+  IN UINT32  Dst
+  )
+{
+  INTN    Delta;
+  UINT32  Inst;
+
+  Delta = (INTN)Dst - (INTN)Pc - 4;
+  Inst  = 6U | (((UINT32)Delta & 0x3FFFFU) << 6);
+  return (Inst & 0x00FFFFFFU) | 0x47000000U;
+}
+
+STATIC
+EFI_STATUS
+InstallHook (VOID)
+{
+  return Bc250SmuWriteDwordVerified (CU_HOOK_ADDR, ComputeJump (CU_HOOK_ADDR, CU_FOOTER_ENTRY));
+}
+
+STATIC
+EFI_STATUS
+InstallServiceTick (VOID)
+{
+  return Bc250SmuWriteDwordVerified (CU_TICK_ADDR, CU_SERVICE_ENTRY);
+}
+
+//
+// ---- Baseline capture / apply --------------------------------------------
+//
+
+STATIC
+VOID
+MasksFromConfig (
+  IN  CONST CU_CONFIG  *Config,
+  OUT UINT32            Masks[4]
+  )
+{
+  UINTN  Index;
+
+  Masks[0] = Masks[1] = Masks[2] = Masks[3] = 0;
+  for (Index = 0; Index < 20; Index++) {
+    if (Config->Mode == CU_UNLOCK_ALL || Config->Wgp[Index] != 0) {
+      Masks[Index / 5] |= (1U << (Index % 5));
+    }
+  }
+}
+
+//
+// A custom profile is valid only with at least one WGP selected in every bank.
+//
+STATIC
+BOOLEAN
+CustomConfigValid (
+  IN CONST CU_CONFIG  *Config
+  )
+{
+  UINTN  Bank;
+  UINTN  Wgp;
+  UINTN  Sum;
+
+  for (Bank = 0; Bank < 4; Bank++) {
+    Sum = 0;
+    for (Wgp = 0; Wgp < 5; Wgp++) {
+      if (Config->Wgp[Bank * 5 + Wgp] != 0) {
+        Sum++;
+      }
+    }
+    if (Sum == 0) {
+      return FALSE;
+    }
+  }
+  return TRUE;
+}
+
+//
+// Capture the factory registers via the service entry, with a short settle.
+//
+STATIC
+EFI_STATUS
+CaptureBaseline (
+  OUT CU_BASELINE  *Baseline
+  )
+{
+  EFI_STATUS  Status;
+  UINT32      Captured = 0;
+  UINT32      Index;
+  UINT32      Words[16];
+
+  Status = WriteState (CUS_CAPTURE, 1);
+  if (EFI_ERROR (Status)) {
+    return Status;
+  }
+
+  for (Index = 0; Index < 100U && Captured == 0; Index++) {
+    gBS->Stall (CU_DELAY_AFTER_SERVICE_US);
+    Status = ReadState (CUS_CAPTURED, &Captured);
+    if (EFI_ERROR (Status)) {
+      return Status;
+    }
+  }
+  if (Captured == 0) {
+    return EFI_TIMEOUT;
+  }
+
+  ZeroMem (Baseline, sizeof (*Baseline));
+  for (Index = 0; Index < 4U; Index++) {
+    Status = ReadState (CUS_CC + Index * 4U, &Words[Index]);        if (EFI_ERROR (Status)) return Status;
+  }
+  for (Index = 0; Index < 4U; Index++) {
+    Status = ReadState (CUS_SPI + Index * 4U, &Baseline->Spi[Index]); if (EFI_ERROR (Status)) return Status;
+    Status = ReadState (CUS_RLC + Index * 4U, &Baseline->Rlc[Index]); if (EFI_ERROR (Status)) return Status;
+    Status = ReadState (CUS_USER + Index * 4U, &Baseline->User[Index]);if (EFI_ERROR (Status)) return Status;
+    Baseline->Cc[Index] = Words[Index];
+  }
+
+  Baseline->Magic   = MEIMEIDXEV3_CU_BASELINE_MAGIC;
+  Baseline->Version = MEIMEIDXEV3_CU_BASELINE_VERSION;
+  Baseline->Reserved = 0;
+  Baseline->Crc     = BaselineCrc (Baseline);
+  return Baseline->Crc ? EFI_SUCCESS : EFI_DEVICE_ERROR;
+}
+
+STATIC
+EFI_STATUS
+RequestColdBoot (VOID)
+{
+  return gRT->SetVariable (BC250_COLD_BOOT_VARIABLE_NAME, &gBc250ColdBootVendorGuid,
+                           EFI_VARIABLE_BOOTSERVICE_ACCESS, sizeof (mColdBootRequestMessage),
+                           (VOID *)mColdBootRequestMessage);
+}
+
+//
+// ---- Protocol ------------------------------------------------------------
+//
+
+STATIC
+EFI_STATUS
+EFIAPI
+MeiMeiDxEv3GetCuBaseline (
+  IN  MEIMEIDXEV3_CU_UNLOCK_PROTOCOL  *This,
+  OUT CU_BASELINE                     *Baseline
+  )
+{
+  if (Baseline == NULL) {
+    return EFI_INVALID_PARAMETER;
+  }
+  return (LoadBaseline (Baseline) == 1) ? EFI_SUCCESS : EFI_NOT_FOUND;
+}
+
+//
+// ---- Entry ---------------------------------------------------------------
+//
+
+EFI_STATUS
+EFIAPI
+BC250DXEv3SMUCuUnlockEntryPoint (
+  IN EFI_HANDLE        ImageHandle,
+  IN EFI_SYSTEM_TABLE  *SystemTable
+  )
+{
+  EFI_STATUS   Status;
+  CU_CONFIG    Config;
+  CU_BASELINE  Baseline;
+  INTN         Have;
+  UINT8        LearnFlag;
+  BOOLEAN      HaveLearnFlag;
+  UINT32       Masks[4];
+  UINT32       Version = 0;
+  UINT32       CacheFlag = 0;
+  UINT32       CacheMask = 0;
+  EFI_PHYSICAL_ADDRESS  DmaPage;
+
+  DEBUG ((DEBUG_INFO, "Bc250CuUnlock: entry\n"));
+
+  if (mCuProtocolHandle == NULL) {
+    mCuProtocol.GetBaseline = MeiMeiDxEv3GetCuBaseline;
+    Status = gBS->InstallProtocolInterface (&mCuProtocolHandle, &gMeiMeiDXEv3CuUnlockProtocolGuid,
+                                            EFI_NATIVE_INTERFACE, &mCuProtocol);
+    if (EFI_ERROR (Status)) {
+      DEBUG ((DEBUG_ERROR, "Bc250CuUnlock: protocol install failed: %r\n", Status));
+    }
+  }
+
+  ReadConfig (&Config);
+  Have = LoadBaseline (&Baseline);
+  ReadSingleByteVar (MEIMEIDXEV3_CU_LEARN_FLAG_VAR_NAME, &LearnFlag, &HaveLearnFlag);
+
+  //
+  // Reject a custom profile with an empty bank: persist factory and fall back.
+  //
+  if (Config.Mode == CU_UNLOCK_CUSTOM && !CustomConfigValid (&Config)) {
+    DEBUG ((DEBUG_WARN, "Bc250CuUnlock: invalid custom profile (empty bank), reverting to factory\n"));
+    Config.Mode = CU_UNLOCK_FACTORY;
+    ZeroMem (Config.Wgp, sizeof (Config.Wgp));
+    WriteConfig (&Config);
+  }
+
+  //
+  // Nothing selected and no work to do: leave the GPU untouched.
+  //
+  if (Config.Mode == CU_UNLOCK_FACTORY && Have != 1) {
+    if (HaveLearnFlag && LearnFlag != 0) {
+      WriteSingleByteVar (MEIMEIDXEV3_CU_LEARN_FLAG_VAR_NAME, 0);
+    }
+    return EFI_SUCCESS;
+  }
+
+  if (!Bc250SmuSecureAccessEnabled ()) {
+    DEBUG ((DEBUG_WARN, "Bc250CuUnlock: SMU secure access unavailable; enable SMU Unlock\n"));
+    return EFI_SUCCESS;
+  }
+  if (!Bc250SmuInterfaceVersion (&Version) || Version != BC250_SMU_IF_VERSION) {
+    DEBUG ((DEBUG_WARN, "Bc250CuUnlock: SMU interface version 0x%x != 0x%x; skipping\n",
+      Version, BC250_SMU_IF_VERSION));
+    return EFI_SUCCESS;
+  }
+
+  DmaPage = 0xFFFFFFFFU;   /* AllocateMaxAddress: keep below 4 GiB */
+  Status = gBS->AllocatePages (AllocateMaxAddress, EfiReservedMemoryType, 1, &DmaPage);
+  if (EFI_ERROR (Status)) {
+    DEBUG ((DEBUG_ERROR, "Bc250CuUnlock: DMA page allocation failed: %r\n", Status));
+    return EFI_SUCCESS;
+  }
+  Bc250SmuSetDma ((VOID *)(UINTN)DmaPage);
+
+  Status = Bc250SmuReadCacheState (&CacheFlag, &CacheMask);
+  if (EFI_ERROR (Status)) {
+    DEBUG ((DEBUG_WARN, "Bc250CuUnlock: cannot read cache state: %r\n", Status));
+    return EFI_SUCCESS;
+  }
+
+  //
+  // Stage the payload into the verified-zero region just above the governor.
+  //
+  Status = VerifyRegionZero (CU_PAYLOAD_BASE, CU_PAYLOAD_WORDS);
+  if (EFI_ERROR (Status)) {
+    DEBUG ((DEBUG_WARN, "Bc250CuUnlock: payload region not free: %r\n", Status));
+    return EFI_SUCCESS;
+  }
+  Status = InjectPayload ();
+  if (EFI_ERROR (Status)) {
+    DEBUG ((DEBUG_ERROR, "Bc250CuUnlock: payload injection failed: %r\n", Status));
+    return EFI_SUCCESS;
+  }
+  Bc250SmuCachePublish (CU_PAYLOAD_BASE, CU_PAYLOAD_BASE + (UINT32)CU_PAYLOAD_WORDS * 4U, CacheFlag, CacheMask);
+
+  //
+  // Install the service tick so capture/restore can run synchronously.
+  //
+  Status = InstallServiceTick ();
+  if (EFI_ERROR (Status)) {
+    DEBUG ((DEBUG_ERROR, "Bc250CuUnlock: service hook failed: %r\n", Status));
+    return EFI_SUCCESS;
+  }
+
+  //
+  // One-shot cold-boot factory learning (non-factory mode, no baseline yet).
+  //
+  if (Have != 1 && Config.Mode != CU_UNLOCK_FACTORY) {
+    if (!HaveLearnFlag || LearnFlag == 0) {
+      WriteSingleByteVar (MEIMEIDXEV3_CU_LEARN_FLAG_VAR_NAME, 1);
+      RequestColdBoot ();
+      DEBUG ((DEBUG_INFO, "Bc250CuUnlock: cold boot requested to learn factory config\n"));
+      return EFI_SUCCESS;
+    }
+    Status = CaptureBaseline (&Baseline);
+    if (EFI_ERROR (Status)) {
+      DEBUG ((DEBUG_WARN, "Bc250CuUnlock: baseline capture failed: %r\n", Status));
+      return EFI_SUCCESS;
+    }
+    Status = SaveBaseline (&Baseline);
+    if (EFI_ERROR (Status)) {
+      DEBUG ((DEBUG_ERROR, "Bc250CuUnlock: baseline store failed: %r\n", Status));
+      return EFI_SUCCESS;
+    }
+    WriteSingleByteVar (MEIMEIDXEV3_CU_LEARN_FLAG_VAR_NAME, 0);
+    Have = 1;
+    DEBUG ((DEBUG_INFO, "Bc250CuUnlock: factory baseline captured\n"));
+  }
+
+  //
+  // Configure the command block and stage the startup footer for apply/restore.
+  //
+  MasksFromConfig (&Config, Masks);
+
+  Status = WriteState (CUS_MODE, Config.Mode);
+  Status = WriteState (CUS_ENABLE, (Config.Mode == CU_UNLOCK_FACTORY) ? 0U : 1U);
+  Status = WriteState (CUS_RESTORE, (Config.Mode == CU_UNLOCK_FACTORY) ? 1U : 0U);
+  Status = WriteState (CUS_CAPTURE, 0U);
+  if (EFI_ERROR (Status)) {
+    DEBUG ((DEBUG_WARN, "Bc250CuUnlock: state write failed: %r\n", Status));
+    return EFI_SUCCESS;
+  }
+  WriteState (CUS_MASKS + 0, Masks[0]);
+  WriteState (CUS_MASKS + 4, Masks[1]);
+  WriteState (CUS_MASKS + 8, Masks[2]);
+  WriteState (CUS_MASKS + 12, Masks[3]);
+
+  Status = InstallHook ();
+  if (EFI_ERROR (Status)) {
+    DEBUG ((DEBUG_ERROR, "Bc250CuUnlock: footer hook failed: %r\n", Status));
+    return EFI_SUCCESS;
+  }
+  Bc250SmuCachePublish (CU_HOOK_ADDR, CU_HOOK_ADDR + 4U, CacheFlag, CacheMask);
+
+  DEBUG ((DEBUG_INFO, "Bc250CuUnlock: staged mode=%u (footer applies at next GPU init)\n", Config.Mode));
+  return EFI_SUCCESS;
+}

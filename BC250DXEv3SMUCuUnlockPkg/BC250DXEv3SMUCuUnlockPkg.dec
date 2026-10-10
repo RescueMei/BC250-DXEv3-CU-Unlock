@@ -1,0 +1,19 @@
+[Defines]
+  DEC_SPECIFICATION              = 0x0001001A
+  PACKAGE_NAME                   = MeiMeiDXEv3_SMU_CU_Unlock
+  PACKAGE_GUID                   = 9e2a4b6c-8d1f-4c3a-b5e7-2f6a9c0d1e34
+  PACKAGE_VERSION                = 0.1
+
+[Includes]
+  Include
+
+[Protocols]
+  ## Protocol published by the GPU CU Unlock driver; reads the learned factory
+  #  GPU baseline (CC/SPI/RLC/USER for the four banks).
+  gMeiMeiDXEv3CuUnlockProtocolGuid = { 0x3b6f9c24, 0x7d51, 0x4a8e, { 0xb2, 0xc3, 0x1f, 0x0d, 0x6e, 0x8a, 0x44, 0x17 } }
+
+  ## Marker protocol produced by the BC-250 DXEv3 SMU secure-access unlock
+  #  driver (BC250-DXEv3-SMU-Unlock).  Vendored here so this package can list
+  #  the GUID in its [Depex] without referencing that package.  Keep this GUID
+  #  in sync with the SMU-Unlock driver's .dec declaration.
+  gMeiMeiDXEv3SmuUnlockProtocolGuid = { 0xA7C3D5E1, 0x94B2, 0x4C6D, { 0x8F, 0x1A, 0x3B, 0x5D, 0x7E, 0x9C, 0x2F, 0x68 } }

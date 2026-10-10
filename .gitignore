@@ -1,0 +1,15 @@
+# edk2 build tree + cached toolchain
+Build/
+.cache/
+
+# generated payload artifacts
+payload/cu.bin
+payload/cu.elf
+payload/cu.map
+payload/cu.h
+payload/CuMeta.h
+payload/src/*.o
+
+# generated headers embedded into the DXE driver
+BC250DXEv3SMUCuUnlockPkg/BC250DXEv3SMUCuUnlockDxe/CuPayload.h
+BC250DXEv3SMUCuUnlockPkg/BC250DXEv3SMUCuUnlockDxe/CuMeta.h
