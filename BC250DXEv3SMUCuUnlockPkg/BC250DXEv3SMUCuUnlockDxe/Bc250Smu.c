@@ -151,8 +151,15 @@ Bc250SmuSecureAccessEnabled (
   UINT32  Rsp;
 
   ZeroMem (Args, sizeof (Args));
-  SmuSend (3, BC250_Q3_MSG_SMN_PROBE, Args, &Rsp);
-  return (BOOLEAN)(Rsp != BC250_SMU_RETURN_REJECTED_PREREQ);
+  //
+  // SmuSend() only succeeds on STATUS_OK; anything else (rejected / unknown /
+  // failed) means the privileged path is unavailable.
+  //
+  if (!SmuSend (3, BC250_Q3_MSG_SMN_PROBE, Args, &Rsp)) {
+    DEBUG ((DEBUG_WARN, "Bc250CuUnlock: SMN probe failed (status 0x%02x)\n", Rsp));
+    return FALSE;
+  }
+  return TRUE;
 }
 
 BOOLEAN

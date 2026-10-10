@@ -73,6 +73,13 @@ STATIC CONST CHAR16  mColdBootRequestMessage[] =
 #define CU_TICK_ARRAY    0x0000C700U
 #define CU_TICK_SLOT     0x1EU
 #define CU_TICK_ADDR     (CU_TICK_ARRAY + 4U * CU_TICK_SLOT)
+#define CU_TICK_SLOT_NOOP 0x0001B220U   // stock handler in a free tick slot (BIOS 3)
+
+//
+// Scratch + command block span at CU_STATE_ADDR (save[0x40] + stack[0x100] +
+// cu_state_t at +0x140); verified zero before use.
+//
+#define CU_STATE_SPAN    0x000001B0U
 
 #define CU_PAYLOAD_WORDS (sizeof (cu_payload) / sizeof (UINT32))
 #define CU_FOOTER_ENTRY  (CU_PAYLOAD_BASE + CU_FOOTER_ENTRY_OFFSET)
@@ -349,6 +356,19 @@ STATIC
 EFI_STATUS
 InstallServiceTick (VOID)
 {
+  EFI_STATUS  Status;
+  UINT32      Existing;
+
+  Status = Bc250SmuReadDword (CU_TICK_ADDR, &Existing);
+  if (!EFI_ERROR (Status)) {
+    DEBUG ((DEBUG_INFO, "Bc250CuUnlock: tick slot 0x%02x currently 0x%08x\n",
+      CU_TICK_SLOT, Existing));
+    if (Existing != CU_TICK_SLOT_NOOP && Existing != 0) {
+      DEBUG ((DEBUG_WARN,
+        "Bc250CuUnlock: tick slot 0x%02x is not the expected no-op (0x%05x); replacing 0x%08x\n",
+        CU_TICK_SLOT, CU_TICK_SLOT_NOOP, Existing));
+    }
+  }
   return Bc250SmuWriteDwordVerified (CU_TICK_ADDR, CU_SERVICE_ENTRY);
 }
 
@@ -446,6 +466,27 @@ CaptureBaseline (
   Baseline->Reserved = 0;
   Baseline->Crc     = BaselineCrc (Baseline);
   return Baseline->Crc ? EFI_SUCCESS : EFI_DEVICE_ERROR;
+}
+
+//
+// Push the persisted factory registers into the command block so a restore
+// (factory mode) writes them back instead of the zeroed command block fields.
+//
+STATIC
+EFI_STATUS
+WriteBaselineRegisters (
+  IN CONST CU_BASELINE  *Baseline
+  )
+{
+  UINTN  Index;
+
+  for (Index = 0; Index < 4U; Index++) {
+    if (EFI_ERROR (WriteState (CUS_CC   + Index * 4U, Baseline->Cc[Index])))   return EFI_DEVICE_ERROR;
+    if (EFI_ERROR (WriteState (CUS_SPI  + Index * 4U, Baseline->Spi[Index])))  return EFI_DEVICE_ERROR;
+    if (EFI_ERROR (WriteState (CUS_RLC  + Index * 4U, Baseline->Rlc[Index])))  return EFI_DEVICE_ERROR;
+    if (EFI_ERROR (WriteState (CUS_USER + Index * 4U, Baseline->User[Index]))) return EFI_DEVICE_ERROR;
+  }
+  return EFI_SUCCESS;
 }
 
 STATIC
@@ -565,6 +606,11 @@ BC250DXEv3SMUCuUnlockEntryPoint (
     DEBUG ((DEBUG_WARN, "Bc250CuUnlock: payload region not free: %r\n", Status));
     return EFI_SUCCESS;
   }
+  Status = VerifyRegionZero (CU_STATE_ADDR, CU_STATE_SPAN / 4U);
+  if (EFI_ERROR (Status)) {
+    DEBUG ((DEBUG_WARN, "Bc250CuUnlock: state region not free: %r\n", Status));
+    return EFI_SUCCESS;
+  }
   Status = InjectPayload ();
   if (EFI_ERROR (Status)) {
     DEBUG ((DEBUG_ERROR, "Bc250CuUnlock: payload injection failed: %r\n", Status));
@@ -612,9 +658,31 @@ BC250DXEv3SMUCuUnlockEntryPoint (
   MasksFromConfig (&Config, Masks);
 
   Status = WriteState (CUS_MODE, Config.Mode);
+  if (EFI_ERROR (Status)) {
+    DEBUG ((DEBUG_WARN, "Bc250CuUnlock: state write failed: %r\n", Status));
+    return EFI_SUCCESS;
+  }
   Status = WriteState (CUS_ENABLE, (Config.Mode == CU_UNLOCK_FACTORY) ? 0U : 1U);
-  Status = WriteState (CUS_RESTORE, (Config.Mode == CU_UNLOCK_FACTORY) ? 1U : 0U);
   Status = WriteState (CUS_CAPTURE, 0U);
+  if (EFI_ERROR (Status)) {
+    DEBUG ((DEBUG_WARN, "Bc250CuUnlock: state write failed: %r\n", Status));
+    return EFI_SUCCESS;
+  }
+
+  //
+  // Factory: load the persisted factory registers into the command block before
+  // arming the restore, so the footer writes the captured values back rather
+  // than the zeroed command-block fields.
+  //
+  if (Config.Mode == CU_UNLOCK_FACTORY) {
+    Status = WriteBaselineRegisters (&Baseline);
+    if (EFI_ERROR (Status)) {
+      DEBUG ((DEBUG_WARN, "Bc250CuUnlock: baseline write failed: %r\n", Status));
+      return EFI_SUCCESS;
+    }
+  }
+
+  Status = WriteState (CUS_RESTORE, (Config.Mode == CU_UNLOCK_FACTORY) ? 1U : 0U);
   if (EFI_ERROR (Status)) {
     DEBUG ((DEBUG_WARN, "Bc250CuUnlock: state write failed: %r\n", Status));
     return EFI_SUCCESS;
