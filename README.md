@@ -38,18 +38,26 @@ directly:
 
 ## Native Xtensa payload
 
-The SMU operations are native Xtensa C (`payload/src/cu.c`) built with the same
-toolchain container as `BC250-DXEv3-SMU-Governor` (`tools/xtensa`):
+The SMU operations are native Xtensa C (`payload/src/cu.c`). The generated
+driver headers `CuPayload.h` and `CuMeta.h` are committed, so the driver is
+built with the standard shared mechanism:
+
+```bash
+./build_ffs.sh      # DXEBUILD build_ffs.sh wrapper (edk2 container)
+```
+
+Regenerating the payload (only needed when the Xtensa sources or link base
+change) uses the shared toolchain container:
 
 ```bash
 podman build -t localhost/bc250-xtensa:latest tools/xtensa
-./build.sh          # builds cu.bin + headers, then the DXE driver
+payload/gen_payload.sh   # rebuild cu.bin and the committed Cu*.h headers
 ```
 
 `payload/src/entry.S` provides `cu_footer_entry` (startup footer; run at GPU
 init, returns to 0x2C291) and `cu_service_entry` (tick service; capture/restore).
-`payload/build.sh` emits `CuPayload.h` and `CuMeta.h` (base + entry offsets)
-into the driver package.
+`payload/gen_payload.sh` emits `CuPayload.h` and `CuMeta.h` (base + entry
+offsets) into the driver package.
 
 ## Configuration (`MeiMeiDXEv3CuVar`, 24 bytes, GUID `49CC168D-…`)
 
@@ -65,7 +73,6 @@ A custom profile must keep at least one WGP enabled in every bank.
 ## Layout
 
 ```
-build.sh                 full build (payload + DXE)
 build_ffs.sh             thin wrapper over the DXEBUILD shared build script
 build.conf               per-project config for build_ffs.sh
 DXEBUILD/                shared build script (git submodule)
