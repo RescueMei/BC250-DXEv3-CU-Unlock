@@ -16,7 +16,7 @@ ENTRY(cu_footer_entry)
 
 SECTIONS
 {
-    . = 0x3B940;
+    . = 0x3C200;
 
     .text : {
         *(.literal)

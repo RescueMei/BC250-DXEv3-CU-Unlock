@@ -82,10 +82,11 @@ BC250DXEv3SMUCuUnlockPkg/
 
 ## SMU SRAM placement
 
-The payload is linked at `0x3B940` (immediately above the governor payload) and
-the command block at `0x3BC00`; the driver verifies the target region is
-all-zero before injecting. The absolute addresses must not collide with other
-SMU-SRAM owners.
+The payload is linked at `0x3C200` (above the governor payload `0x3AE00` and
+its state block `0x3C000`), the scratch/state block at `0x3C4C0` and the command
+block at `0x3C600`; the driver verifies the target region is all-zero before
+injecting. The absolute addresses must not collide with other SMU-SRAM owners
+(note: the SMU firmware occupies `0x3E000` and above).
 
 ## Notes / status
 
