@@ -22,6 +22,13 @@ extern EFI_GUID  gMeiMeiDXEv3ConfigVarGuid;
 //
 #define MEIMEIDXEV3_CU_BASELINE_VAR_NAME   L"MeiMeiDXEv3CuFactoryBaselineVar"
 #define MEIMEIDXEV3_CU_LEARN_FLAG_VAR_NAME L"MeiMeiDXEv3CuLearnFactoryFlag"
+#define MEIMEIDXEV3_CU_LEARN_RETRY_VAR_NAME L"MeiMeiDXEv3CuLearnRetries"
+
+//
+// Maximum one-shot cold-boot learning attempts before giving up (a persisted
+// counter, cleared once a capture is verified).
+//
+#define MEIMEIDXEV3_CU_MAX_LEARN_ATTEMPTS  3U
 
 //
 // CU_CONFIG layout (24 bytes), identical to the menu driver definition.

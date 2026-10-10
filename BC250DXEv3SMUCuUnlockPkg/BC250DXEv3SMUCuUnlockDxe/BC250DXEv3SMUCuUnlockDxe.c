@@ -554,9 +554,12 @@ BC250DXEv3SMUCuUnlockEntryPoint (
   EFI_STATUS   Status;
   CU_CONFIG    Config;
   CU_BASELINE  Baseline;
+  CU_BASELINE  VerifyBaseline;
   INTN         Have;
   UINT8        LearnFlag;
+  UINT8        RetryCount;
   BOOLEAN      HaveLearnFlag;
+  BOOLEAN      HaveRetry;
   UINT32       Masks[4];
   UINT32       Version = 0;
   UINT32       CacheFlag = 0;
@@ -665,24 +668,72 @@ BC250DXEv3SMUCuUnlockEntryPoint (
   //
   if (Have != 1 && Config.Mode != CU_UNLOCK_FACTORY) {
     if (!HaveLearnFlag || LearnFlag == 0) {
-      WriteSingleByteVar (MEIMEIDXEV3_CU_LEARN_FLAG_VAR_NAME, 1);
+      //
+      // Bounded retries: stop requesting cold boots once the persisted attempt
+      // counter is exhausted, so no state can loop reboots forever.
+      //
+      ReadSingleByteVar (MEIMEIDXEV3_CU_LEARN_RETRY_VAR_NAME, &RetryCount, &HaveRetry);
+      if (HaveRetry && RetryCount >= MEIMEIDXEV3_CU_MAX_LEARN_ATTEMPTS) {
+        DEBUG ((DEBUG_ERROR, "Bc250CuUnlock: giving up factory learning after %u attempts\n", RetryCount));
+        return EFI_SUCCESS;
+      }
+
+      //
+      // Persist the learn flag and confirm it stuck before requesting a reboot;
+      // a silent NVRAM write failure must not cause a cold boot every boot.
+      //
+      Status = WriteSingleByteVar (MEIMEIDXEV3_CU_LEARN_FLAG_VAR_NAME, 1);
+      if (EFI_ERROR (Status)) {
+        DEBUG ((DEBUG_ERROR, "Bc250CuUnlock: failed to set learn flag: %r\n", Status));
+        return EFI_SUCCESS;
+      }
+      ReadSingleByteVar (MEIMEIDXEV3_CU_LEARN_FLAG_VAR_NAME, &LearnFlag, &HaveLearnFlag);
+      if (!HaveLearnFlag || LearnFlag == 0) {
+        DEBUG ((DEBUG_ERROR, "Bc250CuUnlock: learn flag did not persist; not requesting cold boot\n"));
+        return EFI_SUCCESS;
+      }
+
+      WriteSingleByteVar (MEIMEIDXEV3_CU_LEARN_RETRY_VAR_NAME, (UINT8)((HaveRetry ? RetryCount : 0) + 1));
       RequestColdBoot ();
       DEBUG ((DEBUG_INFO, "Bc250CuUnlock: cold boot requested to learn factory config\n"));
       return EFI_SUCCESS;
     }
+
     Status = CaptureBaseline (&Baseline);
     if (EFI_ERROR (Status)) {
       DEBUG ((DEBUG_WARN, "Bc250CuUnlock: baseline capture failed: %r\n", Status));
       return EFI_SUCCESS;
     }
+
+    //
+    // Do not persist (or clear the learn flag for) a captured baseline that
+    // fails its own validation; otherwise the next boot would reject it and
+    // re-request a cold boot indefinitely.
+    //
+    if (!BaselineValid (&Baseline)) {
+      DEBUG ((DEBUG_ERROR, "Bc250CuUnlock: captured baseline failed validation; not storing\n"));
+      return EFI_SUCCESS;
+    }
+
     Status = SaveBaseline (&Baseline);
     if (EFI_ERROR (Status)) {
       DEBUG ((DEBUG_ERROR, "Bc250CuUnlock: baseline store failed: %r\n", Status));
       return EFI_SUCCESS;
     }
+
+    //
+    // Read the record back and re-validate before declaring success, then clear
+    // the learn flag and the retry counter.
+    //
+    if (LoadBaseline (&VerifyBaseline) != 1) {
+      DEBUG ((DEBUG_ERROR, "Bc250CuUnlock: stored baseline did not verify\n"));
+      return EFI_SUCCESS;
+    }
+
     WriteSingleByteVar (MEIMEIDXEV3_CU_LEARN_FLAG_VAR_NAME, 0);
+    WriteSingleByteVar (MEIMEIDXEV3_CU_LEARN_RETRY_VAR_NAME, 0);
     Have = 1;
-    DEBUG ((DEBUG_INFO, "Bc250CuUnlock: factory baseline captured\n"));
+    DEBUG ((DEBUG_INFO, "Bc250CuUnlock: factory baseline captured and verified\n"));
   }
 
   //
