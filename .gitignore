@@ -10,5 +10,6 @@ payload/cu.h
 payload/CuMeta.h
 payload/src/*.o
 
-# NOTE: BC250DXEv3SMUCuUnlockDxe/CuPayload.h and CuMeta.h are committed so the
-# driver builds with build_ffs.sh alone; regenerate them with payload/gen_payload.sh.
+# generated headers embedded into the DXE driver (built by the pre-build hook)
+BC250DXEv3SMUCuUnlockPkg/BC250DXEv3SMUCuUnlockDxe/CuPayload.h
+BC250DXEv3SMUCuUnlockPkg/BC250DXEv3SMUCuUnlockDxe/CuMeta.h
