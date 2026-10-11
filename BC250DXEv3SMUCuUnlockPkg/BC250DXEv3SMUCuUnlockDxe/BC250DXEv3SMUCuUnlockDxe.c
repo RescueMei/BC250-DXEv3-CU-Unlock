@@ -55,7 +55,7 @@ STATIC CONST CHAR16  mColdBootRequestMessage[] =
 //
 // SMU command-block layout (must match payload/src/cu_layout.h and cu_state.h).
 //
-#define CU_STATE_ADDR  0x0003C4C0U
+#define CU_STATE_ADDR  0x0003C280U
 #define CU_STATE_OFF   0x000140U
 #define CU_STATE_BASE  (CU_STATE_ADDR + CU_STATE_OFF)
 
