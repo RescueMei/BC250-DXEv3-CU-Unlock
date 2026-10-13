@@ -14,7 +14,7 @@
 #define BC250_CU_LAYOUT_H
 
 #ifndef CU_STATE_ADDR
-#define CU_STATE_ADDR  0x0003C280u
+#define CU_STATE_ADDR  0x0003C400u
 #endif
 
 #define CU_SAVE_OFF    0x000u

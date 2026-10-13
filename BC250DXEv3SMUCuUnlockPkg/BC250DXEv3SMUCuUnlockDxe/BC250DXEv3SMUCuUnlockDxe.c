@@ -55,7 +55,7 @@ STATIC CONST CHAR16  mColdBootRequestMessage[] =
 //
 // SMU command-block layout (must match payload/src/cu_layout.h and cu_state.h).
 //
-#define CU_STATE_ADDR  0x0003C280U
+#define CU_STATE_ADDR  0x0003C400U
 #define CU_STATE_OFF   0x000140U
 #define CU_STATE_BASE  (CU_STATE_ADDR + CU_STATE_OFF)
 
@@ -83,6 +83,10 @@ STATIC CONST CHAR16  mColdBootRequestMessage[] =
 #define CU_STATE_SPAN    0x000001B0U
 
 #define CU_PAYLOAD_WORDS (sizeof (cu_payload) / sizeof (UINT32))
+//
+// The payload image must not run into the config/state block.
+//
+#define CU_PAYLOAD_END (CU_PAYLOAD_BASE + CU_PAYLOAD_WORDS * 4U)
 #define CU_FOOTER_ENTRY  (CU_PAYLOAD_BASE + CU_FOOTER_ENTRY_OFFSET)
 #define CU_SERVICE_ENTRY (CU_PAYLOAD_BASE + CU_SERVICE_ENTRY_OFFSET)
 
@@ -637,6 +641,11 @@ BC250DXEv3SMUCuUnlockEntryPoint (
   //
   // Stage the payload into the verified-zero region just above the governor.
   //
+  if (CU_PAYLOAD_END > CU_STATE_ADDR) {
+    DEBUG ((DEBUG_ERROR, "Bc250CuUnlock: CU payload overlaps config/state (0x%x > 0x%x)\n",
+      CU_PAYLOAD_END, CU_STATE_ADDR));
+    return EFI_BAD_BUFFER_SIZE;
+  }
   Status = VerifyRegionZero (CU_PAYLOAD_BASE, CU_PAYLOAD_WORDS);
   if (EFI_ERROR (Status)) {
     DEBUG ((DEBUG_WARN, "Bc250CuUnlock: payload region not free: %r\n", Status));
