@@ -78,8 +78,10 @@ WaitForDoneStatus (
   UINT64  Start;
   UINT64  ElapsedUs;
   UINT32  Value;
+  UINTN   Iterations;
 
-  Start = GetPerformanceCounter ();
+  Start      = GetPerformanceCounter ();
+  Iterations = 0;
   for (;;) {
     Value = Bc250SmnRead32 (RspAddress);
     if (IsDoneStatus (Value)) {
@@ -87,7 +89,7 @@ WaitForDoneStatus (
       return EFI_SUCCESS;
     }
     ElapsedUs = DivU64x32 (GetTimeInNanoSecond (GetPerformanceCounter () - Start), 1000U);
-    if (ElapsedUs >= BC250_TIMEOUT_US) {
+    if (ElapsedUs >= BC250_TIMEOUT_US || ++Iterations >= BC250_POLL_MAX_ITER) {
       *Status = Value;
       mTransportAlive = 0;
       return EFI_TIMEOUT;

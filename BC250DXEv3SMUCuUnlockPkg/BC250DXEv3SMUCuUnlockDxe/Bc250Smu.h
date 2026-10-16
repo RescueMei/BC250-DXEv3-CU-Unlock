@@ -37,6 +37,11 @@
 
 #define BC250_POLL_DELAY_US  2000U
 #define BC250_TIMEOUT_US     5000000U
+//
+// Hard iteration cap so a null/absent TimerLib (constant GetPerformanceCounter)
+// cannot make the time bound unreachable and hang DXE forever.
+//
+#define BC250_POLL_MAX_ITER  1000000U
 
 //
 // SMU cache-maintenance helper invocation (see the SMU firmware map). The
