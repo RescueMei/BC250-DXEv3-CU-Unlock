@@ -426,6 +426,35 @@ CustomConfigValid (
 }
 
 //
+// A failed capture must be bounded like the cold-boot request path: bump the
+// persisted attempt counter and, at the cap, clear the learn flag so a broken
+// capture cannot retry forever.
+//
+STATIC
+VOID
+RecordLearnFailure (
+  IN CONST CHAR8  *Reason
+  )
+{
+  UINT8    RetryCount;
+  BOOLEAN  HaveRetry;
+  UINT8    Retry;
+
+  RetryCount = 0;
+  HaveRetry  = FALSE;
+  ReadSingleByteVar (MEIMEIDXEV3_CU_LEARN_RETRY_VAR_NAME, &RetryCount, &HaveRetry);
+  Retry = (UINT8)((HaveRetry ? RetryCount : 0) + 1);
+  WriteSingleByteVar (MEIMEIDXEV3_CU_LEARN_RETRY_VAR_NAME, Retry);
+
+  DEBUG ((DEBUG_WARN, "Bc250CuUnlock: factory learn %a (attempt %u/%u)\n",
+          Reason, Retry, MEIMEIDXEV3_CU_MAX_LEARN_ATTEMPTS));
+  if (Retry >= MEIMEIDXEV3_CU_MAX_LEARN_ATTEMPTS) {
+    WriteSingleByteVar (MEIMEIDXEV3_CU_LEARN_FLAG_VAR_NAME, 0);
+    DEBUG ((DEBUG_ERROR, "Bc250CuUnlock: giving up factory learning after %u attempts\n", Retry));
+  }
+}
+
+//
 // Capture the factory registers via the service entry, with a short settle.
 //
 STATIC
@@ -711,6 +740,7 @@ BC250DXEv3SMUCuUnlockEntryPoint (
     Status = CaptureBaseline (&Baseline);
     if (EFI_ERROR (Status)) {
       DEBUG ((DEBUG_WARN, "Bc250CuUnlock: baseline capture failed: %r\n", Status));
+      RecordLearnFailure ("capture failed");
       return EFI_SUCCESS;
     }
 
@@ -721,12 +751,14 @@ BC250DXEv3SMUCuUnlockEntryPoint (
     //
     if (!BaselineValid (&Baseline)) {
       DEBUG ((DEBUG_ERROR, "Bc250CuUnlock: captured baseline failed validation; not storing\n"));
+      RecordLearnFailure ("validation failed");
       return EFI_SUCCESS;
     }
 
     Status = SaveBaseline (&Baseline);
     if (EFI_ERROR (Status)) {
       DEBUG ((DEBUG_ERROR, "Bc250CuUnlock: baseline store failed: %r\n", Status));
+      RecordLearnFailure ("store failed");
       return EFI_SUCCESS;
     }
 
@@ -736,6 +768,7 @@ BC250DXEv3SMUCuUnlockEntryPoint (
     //
     if (LoadBaseline (&VerifyBaseline) != 1) {
       DEBUG ((DEBUG_ERROR, "Bc250CuUnlock: stored baseline did not verify\n"));
+      RecordLearnFailure ("read-back failed");
       return EFI_SUCCESS;
     }
 
