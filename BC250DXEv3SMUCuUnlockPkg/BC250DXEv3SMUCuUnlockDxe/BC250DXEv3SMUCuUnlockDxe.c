@@ -634,6 +634,7 @@ BC250DXEv3SMUCuUnlockEntryPoint (
   BOOLEAN      HaveLearnFlag;
   BOOLEAN      HaveRetry;
   BOOLEAN      InvalidCustom;
+  BOOLEAN      CapturePending;
   UINT32       Masks[4];
   UINT32       Version = 0;
   UINT32       CacheFlag = 0;
@@ -655,6 +656,7 @@ BC250DXEv3SMUCuUnlockEntryPoint (
   ReadConfig (&Config);
   Have = LoadBaseline (&Baseline);
   ReadSingleByteVar (MEIMEIDXEV3_CU_LEARN_FLAG_VAR_NAME, &LearnFlag, &HaveLearnFlag);
+  CapturePending = (HaveLearnFlag && LearnFlag != 0);
 
   //
   // Reject an invalid custom profile by persisting Factory immediately, so a
@@ -676,7 +678,7 @@ BC250DXEv3SMUCuUnlockEntryPoint (
   // custom request is the exception: learn the factory default first so it can
   // be applied rather than silently leaving the previous configuration active.
   //
-  if (Config.Mode == CU_UNLOCK_FACTORY && Have != 1 && !InvalidCustom) {
+  if (Config.Mode == CU_UNLOCK_FACTORY && Have != 1 && !InvalidCustom && !CapturePending) {
     if (HaveLearnFlag && LearnFlag != 0) {
       WriteSingleByteVar (MEIMEIDXEV3_CU_LEARN_FLAG_VAR_NAME, 0);
     }
@@ -688,7 +690,7 @@ BC250DXEv3SMUCuUnlockEntryPoint (
   // SmuUnlock variable is disabled; ask the SMU-unlock driver to grant it.
   // Normal operation continues to depend on the variable.
   //
-  if (Have != 1 && (Config.Mode != CU_UNLOCK_FACTORY || InvalidCustom)) {
+  if (Have != 1 && (Config.Mode != CU_UNLOCK_FACTORY || InvalidCustom || CapturePending)) {
     RequestPrivilegedAccess ();
   }
 
@@ -754,7 +756,7 @@ BC250DXEv3SMUCuUnlockEntryPoint (
   // One-shot cold-boot factory learning (non-factory mode, or an invalid
   // custom request that needs the factory default, with no baseline yet).
   //
-  if (Have != 1 && (Config.Mode != CU_UNLOCK_FACTORY || InvalidCustom)) {
+  if (Have != 1 && (Config.Mode != CU_UNLOCK_FACTORY || InvalidCustom || CapturePending)) {
     if (!HaveLearnFlag || LearnFlag == 0) {
       //
       // Bounded retries: stop requesting cold boots once the persisted attempt
@@ -763,6 +765,18 @@ BC250DXEv3SMUCuUnlockEntryPoint (
       ReadSingleByteVar (MEIMEIDXEV3_CU_LEARN_RETRY_VAR_NAME, &RetryCount, &HaveRetry);
       if (HaveRetry && RetryCount >= MEIMEIDXEV3_CU_MAX_LEARN_ATTEMPTS) {
         DEBUG ((DEBUG_ERROR, "Bc250CuUnlock: giving up factory learning after %u attempts\n", RetryCount));
+        return EFI_SUCCESS;
+      }
+
+      //
+      // Disable the configured profile while the capture is pending so the
+      // capture boot leaves the stock CU registers in place. The WGP selection
+      // is preserved for when the user re-enables the driver.
+      //
+      Config.Mode = CU_UNLOCK_FACTORY;
+      Status = WriteConfig (&Config);
+      if (EFI_ERROR (Status)) {
+        DEBUG ((DEBUG_ERROR, "Bc250CuUnlock: failed to persist factory state: %r\n", Status));
         return EFI_SUCCESS;
       }
 
@@ -826,6 +840,14 @@ BC250DXEv3SMUCuUnlockEntryPoint (
     WriteSingleByteVar (MEIMEIDXEV3_CU_LEARN_RETRY_VAR_NAME, 0);
     Have = 1;
     DEBUG ((DEBUG_INFO, "Bc250CuUnlock: factory baseline captured and verified\n"));
+
+    //
+    // Leave the stock CU registers in place for the capture boot. The
+    // configured profile is applied on the next boot once the driver is
+    // enabled again.
+    //
+    DEBUG ((DEBUG_INFO, "Bc250CuUnlock: factory baseline captured; leaving stock CU registers for this boot\n"));
+    return EFI_SUCCESS;
   }
 
   //
