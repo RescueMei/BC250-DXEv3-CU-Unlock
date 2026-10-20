@@ -400,6 +400,8 @@ MasksFromConfig (
 
 //
 // A custom profile is valid only with at least one WGP selected in every bank.
+// Every WGP selector must be a boolean; anything else is treated as a
+// malformed profile and falls back to factory.
 //
 STATIC
 BOOLEAN
@@ -414,6 +416,9 @@ CustomConfigValid (
   for (Bank = 0; Bank < 4; Bank++) {
     Sum = 0;
     for (Wgp = 0; Wgp < 5; Wgp++) {
+      if (Config->Wgp[Bank * 5 + Wgp] > 1) {
+        return FALSE;
+      }
       if (Config->Wgp[Bank * 5 + Wgp] != 0) {
         Sum++;
       }
@@ -628,6 +633,7 @@ BC250DXEv3SMUCuUnlockEntryPoint (
   UINT8        RetryCount;
   BOOLEAN      HaveLearnFlag;
   BOOLEAN      HaveRetry;
+  BOOLEAN      InvalidCustom;
   UINT32       Masks[4];
   UINT32       Version = 0;
   UINT32       CacheFlag = 0;
@@ -651,19 +657,26 @@ BC250DXEv3SMUCuUnlockEntryPoint (
   ReadSingleByteVar (MEIMEIDXEV3_CU_LEARN_FLAG_VAR_NAME, &LearnFlag, &HaveLearnFlag);
 
   //
-  // Reject a custom profile with an empty bank: persist factory and fall back.
+  // Reject an invalid custom profile by persisting Factory immediately, so a
+  // malformed selection can never reach the payload. On a board without a
+  // learned baseline, still perform the one-shot factory learn below; the
+  // forced path lets the captured factory registers be restored instead of
+  // leaving the GPU untouched.
   //
-  if (Config.Mode == CU_UNLOCK_CUSTOM && !CustomConfigValid (&Config)) {
-    DEBUG ((DEBUG_WARN, "Bc250CuUnlock: invalid custom profile (empty bank), reverting to factory\n"));
+  InvalidCustom = (Config.Mode == CU_UNLOCK_CUSTOM) && !CustomConfigValid (&Config);
+  if (InvalidCustom) {
+    DEBUG ((DEBUG_WARN, "Bc250CuUnlock: invalid custom profile; reverting to factory\n"));
     Config.Mode = CU_UNLOCK_FACTORY;
     ZeroMem (Config.Wgp, sizeof (Config.Wgp));
     WriteConfig (&Config);
   }
 
   //
-  // Nothing selected and no work to do: leave the GPU untouched.
+  // Nothing selected and no work to do: leave the GPU untouched. An invalid
+  // custom request is the exception: learn the factory default first so it can
+  // be applied rather than silently leaving the previous configuration active.
   //
-  if (Config.Mode == CU_UNLOCK_FACTORY && Have != 1) {
+  if (Config.Mode == CU_UNLOCK_FACTORY && Have != 1 && !InvalidCustom) {
     if (HaveLearnFlag && LearnFlag != 0) {
       WriteSingleByteVar (MEIMEIDXEV3_CU_LEARN_FLAG_VAR_NAME, 0);
     }
@@ -675,7 +688,7 @@ BC250DXEv3SMUCuUnlockEntryPoint (
   // SmuUnlock variable is disabled; ask the SMU-unlock driver to grant it.
   // Normal operation continues to depend on the variable.
   //
-  if (Have != 1 && Config.Mode != CU_UNLOCK_FACTORY) {
+  if (Have != 1 && (Config.Mode != CU_UNLOCK_FACTORY || InvalidCustom)) {
     RequestPrivilegedAccess ();
   }
 
@@ -738,9 +751,10 @@ BC250DXEv3SMUCuUnlockEntryPoint (
   }
 
   //
-  // One-shot cold-boot factory learning (non-factory mode, no baseline yet).
+  // One-shot cold-boot factory learning (non-factory mode, or an invalid
+  // custom request that needs the factory default, with no baseline yet).
   //
-  if (Have != 1 && Config.Mode != CU_UNLOCK_FACTORY) {
+  if (Have != 1 && (Config.Mode != CU_UNLOCK_FACTORY || InvalidCustom)) {
     if (!HaveLearnFlag || LearnFlag == 0) {
       //
       // Bounded retries: stop requesting cold boots once the persisted attempt
