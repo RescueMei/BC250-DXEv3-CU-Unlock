@@ -43,8 +43,31 @@ EFI_STATUS
   OUT CU_BASELINE                     *Baseline
   );
 
+/**
+  Read the learned factory per-bank WGP masks.
+
+  The masks are decoded from the persisted baseline's CC registers, using the
+  same 5-bit per-bank encoding the payload applies. Bit N of Masks[bank] means
+  WGP N of that bank is enabled in the factory configuration. On a BC-250 cold
+  boot this is typically 0x07 for each bank (3 WGPs, 24 CUs total).
+
+  @param[in]  This   Protocol instance pointer.
+  @param[out] Masks  Receives four per-bank WGP masks (5 bits used per entry).
+
+  @retval EFI_SUCCESS   The factory masks are available.
+  @retval EFI_NOT_FOUND No valid baseline yet (learning cold boot pending).
+  @retval others        The baseline record could not be read.
+**/
+typedef
+EFI_STATUS
+(EFIAPI *MEIMEIDXEV3_CU_GET_FACTORY_MASK)(
+  IN  MEIMEIDXEV3_CU_UNLOCK_PROTOCOL  *This,
+  OUT UINT32                          *Masks
+  );
+
 struct _MEIMEIDXEV3_CU_UNLOCK_PROTOCOL {
-  MEIMEIDXEV3_CU_GET_BASELINE  GetBaseline;
+  MEIMEIDXEV3_CU_GET_BASELINE      GetBaseline;
+  MEIMEIDXEV3_CU_GET_FACTORY_MASK  GetFactoryMask;
 };
 
 #endif // __MEIMEIDXEV3_CU_UNLOCK_PROTOCOL_H__

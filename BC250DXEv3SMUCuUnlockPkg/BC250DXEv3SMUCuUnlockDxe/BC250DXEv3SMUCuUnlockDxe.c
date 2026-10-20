@@ -573,6 +573,41 @@ MeiMeiDxEv3GetCuBaseline (
   return (LoadBaseline (Baseline) == 1) ? EFI_SUCCESS : EFI_NOT_FOUND;
 }
 
+/**
+  Decode the learned factory per-bank WGP masks from the factory baseline.
+
+  The payload stores each bank's inactive-WGP field in CC as
+  CU_CC_FROM_MASK(mask); invert that to recover the 5-bit active mask.
+
+  @param[in]  This   Protocol instance pointer.
+  @param[out] Masks  Four per-bank WGP masks.
+
+  @retval EFI_SUCCESS   The masks were decoded.
+  @retval EFI_NOT_FOUND No valid factory baseline is available.
+**/
+STATIC
+EFI_STATUS
+EFIAPI
+MeiMeiDxEv3GetCuFactoryMask (
+  IN  MEIMEIDXEV3_CU_UNLOCK_PROTOCOL  *This,
+  OUT UINT32                          *Masks
+  )
+{
+  CU_BASELINE  Baseline;
+  UINTN        Bank;
+
+  if (Masks == NULL) {
+    return EFI_INVALID_PARAMETER;
+  }
+  if (LoadBaseline (&Baseline) != 1) {
+    return EFI_NOT_FOUND;
+  }
+  for (Bank = 0; Bank < 4; Bank++) {
+    Masks[Bank] = (((~Baseline.Cc[Bank]) & 0xFFFF0000U) >> 16) & 0x1FU;
+  }
+  return EFI_SUCCESS;
+}
+
 //
 // ---- Entry ---------------------------------------------------------------
 //
@@ -602,7 +637,8 @@ BC250DXEv3SMUCuUnlockEntryPoint (
   DEBUG ((DEBUG_INFO, "Bc250CuUnlock: entry\n"));
 
   if (mCuProtocolHandle == NULL) {
-    mCuProtocol.GetBaseline = MeiMeiDxEv3GetCuBaseline;
+    mCuProtocol.GetBaseline     = MeiMeiDxEv3GetCuBaseline;
+    mCuProtocol.GetFactoryMask  = MeiMeiDxEv3GetCuFactoryMask;
     Status = gBS->InstallProtocolInterface (&mCuProtocolHandle, &gMeiMeiDXEv3CuUnlockProtocolGuid,
                                             EFI_NATIVE_INTERFACE, &mCuProtocol);
     if (EFI_ERROR (Status)) {
