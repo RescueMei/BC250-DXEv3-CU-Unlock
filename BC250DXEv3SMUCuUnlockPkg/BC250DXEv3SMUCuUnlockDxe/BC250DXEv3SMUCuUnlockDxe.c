@@ -634,7 +634,6 @@ BC250DXEv3SMUCuUnlockEntryPoint (
   BOOLEAN      HaveLearnFlag;
   BOOLEAN      HaveRetry;
   BOOLEAN      InvalidCustom;
-  BOOLEAN      CapturePending;
   UINT32       Masks[4];
   UINT32       Version = 0;
   UINT32       CacheFlag = 0;
@@ -656,7 +655,6 @@ BC250DXEv3SMUCuUnlockEntryPoint (
   ReadConfig (&Config);
   Have = LoadBaseline (&Baseline);
   ReadSingleByteVar (MEIMEIDXEV3_CU_LEARN_FLAG_VAR_NAME, &LearnFlag, &HaveLearnFlag);
-  CapturePending = (HaveLearnFlag && LearnFlag != 0);
 
   //
   // Reject an invalid custom profile by persisting Factory immediately, so a
@@ -674,23 +672,11 @@ BC250DXEv3SMUCuUnlockEntryPoint (
   }
 
   //
-  // Nothing selected and no work to do: leave the GPU untouched. An invalid
-  // custom request is the exception: learn the factory default first so it can
-  // be applied rather than silently leaving the previous configuration active.
-  //
-  if (Config.Mode == CU_UNLOCK_FACTORY && Have != 1 && !InvalidCustom && !CapturePending) {
-    if (HaveLearnFlag && LearnFlag != 0) {
-      WriteSingleByteVar (MEIMEIDXEV3_CU_LEARN_FLAG_VAR_NAME, 0);
-    }
-    return EFI_SUCCESS;
-  }
-
-  //
   // A one-shot factory learn needs privileged SMU access even when the
   // SmuUnlock variable is disabled; ask the SMU-unlock driver to grant it.
   // Normal operation continues to depend on the variable.
   //
-  if (Have != 1 && (Config.Mode != CU_UNLOCK_FACTORY || InvalidCustom || CapturePending)) {
+  if (Have != 1) {
     RequestPrivilegedAccess ();
   }
 
@@ -756,7 +742,7 @@ BC250DXEv3SMUCuUnlockEntryPoint (
   // One-shot cold-boot factory learning (non-factory mode, or an invalid
   // custom request that needs the factory default, with no baseline yet).
   //
-  if (Have != 1 && (Config.Mode != CU_UNLOCK_FACTORY || InvalidCustom || CapturePending)) {
+  if (Have != 1) {
     if (!HaveLearnFlag || LearnFlag == 0) {
       //
       // Bounded retries: stop requesting cold boots once the persisted attempt
