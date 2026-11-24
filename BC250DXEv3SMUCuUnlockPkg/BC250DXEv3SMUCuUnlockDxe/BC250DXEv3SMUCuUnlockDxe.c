@@ -36,6 +36,7 @@
 #include <MeiMeiDXEv3CuConfigVar.h>
 #include <MeiMeiDXEv3CuUnlockProtocol.h>
 #include <MeiMeiDXEv3SmuUnlockProtocol.h>
+#include <Smu/MeiMeiDXEv3SmuMap.h>
 
 #include "Bc250Smu.h"
 #include "CuPayload.h"
@@ -54,8 +55,9 @@ STATIC CONST CHAR16  mColdBootRequestMessage[] =
 
 //
 // SMU command-block layout (must match payload/src/cu_layout.h and cu_state.h).
+// Placement comes from the canonical shared SMU map.
 //
-#define CU_STATE_ADDR  0x0003C400U
+#define CU_STATE_ADDR  MEIMEIDXEV3_SMU_CU_STATE_BASE
 #define CU_STATE_OFF   0x000140U
 #define CU_STATE_BASE  (CU_STATE_ADDR + CU_STATE_OFF)
 
@@ -89,6 +91,23 @@ STATIC CONST CHAR16  mColdBootRequestMessage[] =
 #define CU_PAYLOAD_END (CU_PAYLOAD_BASE + CU_PAYLOAD_WORDS * 4U)
 #define CU_FOOTER_ENTRY  (CU_PAYLOAD_BASE + CU_FOOTER_ENTRY_OFFSET)
 #define CU_SERVICE_ENTRY (CU_PAYLOAD_BASE + CU_SERVICE_ENTRY_OFFSET)
+
+STATIC_ASSERT (
+  CU_PAYLOAD_BASE == MEIMEIDXEV3_SMU_CU_PAYLOAD_BASE,
+  "CU payload base must match the shared SMU map"
+  );
+STATIC_ASSERT (
+  CU_STATE_ADDR == MEIMEIDXEV3_SMU_CU_STATE_BASE,
+  "CU state base must match the shared SMU map"
+  );
+STATIC_ASSERT (
+  CU_STATE_SPAN <= MEIMEIDXEV3_SMU_CU_STATE_MAX,
+  "CU state block must fit its shared SMU map lane"
+  );
+STATIC_ASSERT (
+  CU_PAYLOAD_END <= CU_STATE_ADDR,
+  "CU payload image must not reach the CU state block"
+  );
 
 #define CU_DELAY_AFTER_SERVICE_US  20000U
 

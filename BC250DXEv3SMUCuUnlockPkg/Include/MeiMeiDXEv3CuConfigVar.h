@@ -20,7 +20,7 @@
 #define MEIMEIDXEV3_CU_BASELINE_MAGIC    0x31424347U
 #define MEIMEIDXEV3_CU_BASELINE_VERSION  1U
 
-typedef struct {
+typedef struct _CU_BASELINE {
   UINT32  Magic;
   UINT32  Version;
   UINT32  Crc;
