@@ -45,8 +45,7 @@
 //
 // Shared MeiMeiDXEv3 configuration variable vendor GUID.
 //
-EFI_GUID  gMeiMeiDXEv3ConfigVarGuid =
-  { 0x49CC168D, 0xE8B0, 0x4613, { 0xA8, 0x07, 0x16, 0x96, 0x99, 0x86, 0x72, 0x6F } };
+EFI_GUID  gMeiMeiDXEv3ConfigVarGuid = MEIMEIDXEV3_CONFIG_VAR_GUID;
 
 STATIC EFI_GUID  gBc250ColdBootVendorGuid = BC250_COLD_BOOT_VENDOR_GUID;
 
@@ -143,18 +142,24 @@ ReadConfig (
 {
   EFI_STATUS  Status;
   UINTN       Size;
+  UINT32      Attributes;
 
   ZeroMem (Config, sizeof (CU_CONFIG));
   Size = sizeof (CU_CONFIG);
 
-  Status = gRT->GetVariable (MEIMEIDXEV3_CU_VAR_NAME, &gMeiMeiDXEv3ConfigVarGuid, NULL, &Size, Config);
+  Status = gRT->GetVariable (MEIMEIDXEV3_CU_VAR_NAME, &gMeiMeiDXEv3ConfigVarGuid, &Attributes, &Size, Config);
   if (Status == EFI_NOT_FOUND) {
     Config->Version = MEIMEIDXEV3_CU_SCHEMA;
     Config->Mode    = CU_UNLOCK_FACTORY;
     return EFI_SUCCESS;
   }
   if (EFI_ERROR (Status) || Size != sizeof (CU_CONFIG) || Config->Version != MEIMEIDXEV3_CU_SCHEMA ||
-      Config->Mode > CU_UNLOCK_CUSTOM) {
+      Config->Mode > CU_UNLOCK_CUSTOM || Attributes != MEIMEIDXEV3_CONFIG_VAR_ATTRIBUTES) {
+    if (Status == EFI_SUCCESS && Attributes != MEIMEIDXEV3_CONFIG_VAR_ATTRIBUTES) {
+      DEBUG ((DEBUG_WARN,
+              "Bc250CuUnlock: %s has attributes 0x%x (want 0x%x), using factory profile\n",
+              MEIMEIDXEV3_CU_VAR_NAME, Attributes, MEIMEIDXEV3_CONFIG_VAR_ATTRIBUTES));
+    }
     ZeroMem (Config, sizeof (CU_CONFIG));
     Config->Version = MEIMEIDXEV3_CU_SCHEMA;
     Config->Mode    = CU_UNLOCK_FACTORY;

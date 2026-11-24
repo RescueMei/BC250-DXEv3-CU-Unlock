@@ -333,7 +333,7 @@ CacheHelper (
   UINT32      Out = 0;
   EFI_STATUS  Status;
 
-  Status = Bc250SmuWriteDword (BC250_CP_FLAG, Flag);
+  Status = Bc250SmuWriteDwordVerified (BC250_CP_FLAG, Flag);
   if (EFI_ERROR (Status)) {
     return Status;
   }
@@ -353,9 +353,11 @@ CacheHelper (
   }
 
   /* Restore scratch state after every callback. */
-  Bc250SmuWriteDword (BC250_CP_MASK, Mask);
-  Bc250SmuWriteDword (BC250_CP_FLAG, Flag);
-  return EFI_SUCCESS;
+  Status = Bc250SmuWriteDwordVerified (BC250_CP_MASK, Mask);
+  if (EFI_ERROR (Status)) {
+    return Status;
+  }
+  return Bc250SmuWriteDwordVerified (BC250_CP_FLAG, Flag);
 }
 
 EFI_STATUS
