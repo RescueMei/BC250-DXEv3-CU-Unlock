@@ -2,6 +2,7 @@
 #define __BC250_SMU_H__
 
 #include <Uefi.h>
+#include <Smu/MeiMeiDXEv3SmuMap.h>
 
 //
 // Host bridge SMN indirect access window (PCI config space).
@@ -47,9 +48,9 @@
 // SMU cache-maintenance helper invocation (see the SMU firmware map). The
 // helper calls a firmware routine at Cb() with Flag/Mask restored afterward.
 //
-#define BC250_CP_CB    0x000184F8U
-#define BC250_CP_FLAG  0x0003FFBCU
-#define BC250_CP_MASK  0x0003FFF0U
+#define BC250_CP_CB    MEIMEIDXEV3_SMU_CACHE_CB_ADDR
+#define BC250_CP_FLAG  MEIMEIDXEV3_SMU_CACHE_FLAG_ADDR
+#define BC250_CP_MASK  MEIMEIDXEV3_SMU_CACHE_MASK_ADDR
 
 //
 // SMU driver interface version expected by this firmware (Q2 message 0x03).

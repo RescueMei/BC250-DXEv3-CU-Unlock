@@ -10,6 +10,7 @@
 
 [Packages]
   MdePkg/MdePkg.dec
+  MeiMeiDXEv3SharedPkg/MeiMeiDXEv3SharedPkg.dec
   BC250DXEv3SMUCuUnlockPkg/BC250DXEv3SMUCuUnlockPkg.dec
 
 [LibraryClasses]

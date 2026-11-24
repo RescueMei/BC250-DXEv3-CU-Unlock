@@ -36,6 +36,7 @@
 #include <MeiMeiDXEv3CuConfigVar.h>
 #include <MeiMeiDXEv3CuUnlockProtocol.h>
 #include <MeiMeiDXEv3SmuUnlockProtocol.h>
+#include <Smu/MeiMeiDXEv3SmuMap.h>
 
 #include "Bc250Smu.h"
 #include "CuPayload.h"
@@ -44,8 +45,7 @@
 //
 // Shared MeiMeiDXEv3 configuration variable vendor GUID.
 //
-EFI_GUID  gMeiMeiDXEv3ConfigVarGuid =
-  { 0x49CC168D, 0xE8B0, 0x4613, { 0xA8, 0x07, 0x16, 0x96, 0x99, 0x86, 0x72, 0x6F } };
+EFI_GUID  gMeiMeiDXEv3ConfigVarGuid = MEIMEIDXEV3_CONFIG_VAR_GUID;
 
 STATIC EFI_GUID  gBc250ColdBootVendorGuid = BC250_COLD_BOOT_VENDOR_GUID;
 
@@ -54,8 +54,9 @@ STATIC CONST CHAR16  mColdBootRequestMessage[] =
 
 //
 // SMU command-block layout (must match payload/src/cu_layout.h and cu_state.h).
+// Placement comes from the canonical shared SMU map.
 //
-#define CU_STATE_ADDR  0x0003C400U
+#define CU_STATE_ADDR  MEIMEIDXEV3_SMU_CU_STATE_BASE
 #define CU_STATE_OFF   0x000140U
 #define CU_STATE_BASE  (CU_STATE_ADDR + CU_STATE_OFF)
 
@@ -89,6 +90,23 @@ STATIC CONST CHAR16  mColdBootRequestMessage[] =
 #define CU_PAYLOAD_END (CU_PAYLOAD_BASE + CU_PAYLOAD_WORDS * 4U)
 #define CU_FOOTER_ENTRY  (CU_PAYLOAD_BASE + CU_FOOTER_ENTRY_OFFSET)
 #define CU_SERVICE_ENTRY (CU_PAYLOAD_BASE + CU_SERVICE_ENTRY_OFFSET)
+
+STATIC_ASSERT (
+  CU_PAYLOAD_BASE == MEIMEIDXEV3_SMU_CU_PAYLOAD_BASE,
+  "CU payload base must match the shared SMU map"
+  );
+STATIC_ASSERT (
+  CU_STATE_ADDR == MEIMEIDXEV3_SMU_CU_STATE_BASE,
+  "CU state base must match the shared SMU map"
+  );
+STATIC_ASSERT (
+  CU_STATE_SPAN <= MEIMEIDXEV3_SMU_CU_STATE_MAX,
+  "CU state block must fit its shared SMU map lane"
+  );
+STATIC_ASSERT (
+  CU_PAYLOAD_END <= CU_STATE_ADDR,
+  "CU payload image must not reach the CU state block"
+  );
 
 #define CU_DELAY_AFTER_SERVICE_US  20000U
 
@@ -124,18 +142,24 @@ ReadConfig (
 {
   EFI_STATUS  Status;
   UINTN       Size;
+  UINT32      Attributes;
 
   ZeroMem (Config, sizeof (CU_CONFIG));
   Size = sizeof (CU_CONFIG);
 
-  Status = gRT->GetVariable (MEIMEIDXEV3_CU_VAR_NAME, &gMeiMeiDXEv3ConfigVarGuid, NULL, &Size, Config);
+  Status = gRT->GetVariable (MEIMEIDXEV3_CU_VAR_NAME, &gMeiMeiDXEv3ConfigVarGuid, &Attributes, &Size, Config);
   if (Status == EFI_NOT_FOUND) {
     Config->Version = MEIMEIDXEV3_CU_SCHEMA;
     Config->Mode    = CU_UNLOCK_FACTORY;
     return EFI_SUCCESS;
   }
   if (EFI_ERROR (Status) || Size != sizeof (CU_CONFIG) || Config->Version != MEIMEIDXEV3_CU_SCHEMA ||
-      Config->Mode > CU_UNLOCK_CUSTOM) {
+      Config->Mode > CU_UNLOCK_CUSTOM || Attributes != MEIMEIDXEV3_CONFIG_VAR_ATTRIBUTES) {
+    if (Status == EFI_SUCCESS && Attributes != MEIMEIDXEV3_CONFIG_VAR_ATTRIBUTES) {
+      DEBUG ((DEBUG_WARN,
+              "Bc250CuUnlock: %s has attributes 0x%x (want 0x%x), using factory profile\n",
+              MEIMEIDXEV3_CU_VAR_NAME, Attributes, MEIMEIDXEV3_CONFIG_VAR_ATTRIBUTES));
+    }
     ZeroMem (Config, sizeof (CU_CONFIG));
     Config->Version = MEIMEIDXEV3_CU_SCHEMA;
     Config->Mode    = CU_UNLOCK_FACTORY;

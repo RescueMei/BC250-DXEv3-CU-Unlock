@@ -18,7 +18,14 @@
 #define __MEIMEIDXEV3_CU_UNLOCK_PROTOCOL_H__
 
 #include <Uefi.h>
-#include <MeiMeiDXEv3CuConfigVar.h>
+
+//
+// The baseline record layout is owned by the CU Unlock driver
+// (MeiMeiDXEv3CuConfigVar.h).  The protocol keeps it opaque so consumer
+// copies of this header stay self-contained and never include another
+// driver's package header.
+//
+struct _CU_BASELINE;
 
 typedef struct _MEIMEIDXEV3_CU_UNLOCK_PROTOCOL  MEIMEIDXEV3_CU_UNLOCK_PROTOCOL;
 
@@ -40,7 +47,7 @@ typedef
 EFI_STATUS
 (EFIAPI *MEIMEIDXEV3_CU_GET_BASELINE)(
   IN  MEIMEIDXEV3_CU_UNLOCK_PROTOCOL  *This,
-  OUT CU_BASELINE                     *Baseline
+  OUT struct _CU_BASELINE             *Baseline
   );
 
 /**

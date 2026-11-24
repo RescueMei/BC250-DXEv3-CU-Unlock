@@ -1,9 +1,11 @@
 /*
  * Shared SMU-SRAM layout for the CU-unlock payload (C and assembly glue).
  *
- * The DXE driver injects the payload immediately above the SMU governor payload
- * (verified all-zero first). The command/scratch block is a fixed SMU-SRAM
- * address used by both the DXE driver and the payload.
+ * The DXE driver injects the payload into this driver's lane of the canonical
+ * shared SMU map (payload 0x3C000, state/scratch 0x3C400).  The command/scratch
+ * block is a fixed SMU-SRAM address used by both the DXE driver and the payload.
+ * The Xtensa toolchain cannot include the EDK2 shared header, so the constants
+ * below mirror shared MeiMeiDXEv3SmuMap.h; the DXE side asserts the match.
  *
  * Block layout (at CU_STATE_ADDR):
  *   +0x000  save[8]     a0..a7 preserved by the startup-footer glue
