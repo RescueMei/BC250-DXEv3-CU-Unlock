@@ -41,6 +41,25 @@
 #include "Bc250Smu.h"
 #include "CuPayload.h"
 #include "CuMeta.h"
+#include <Protocol/MeiMeiDXEv3DriverInfo.h>
+
+//
+// Driver identity reported to the BC250-DXEv3-Driver-Info telemetry driver.
+//
+#define BC250_CU_UNLOCK_VERSION  MEIMEIDXEV3_MAKE_VERSION (1, 0, 0)
+
+STATIC EFI_HANDLE  mDriverInfoHandle = NULL;
+
+STATIC CONST MEIMEIDXEV3_DRIVER_INFO  mDriverInfo = {
+  MEIMEIDXEV3_DRIVER_INFO_REVISION,
+  sizeof (MEIMEIDXEV3_DRIVER_INFO),
+  L"CU-Unlock",
+  BC250_CU_UNLOCK_VERSION,
+  { 0x6F1C9A24, 0x3D58, 0x4E7B, { 0xA2, 0xC1, 0x9F, 0x0D, 0x6B, 0x8E, 0x44, 0x17 } },
+  MEIMEIDXEV3_CU_SCHEMA,
+  1,
+  (MEIMEIDXEV3_DRIVER_CAP_CONFIG | MEIMEIDXEV3_DRIVER_CAP_PAYLOAD)
+};
 
 //
 // Shared MeiMeiDXEv3 configuration variable vendor GUID.
@@ -665,6 +684,22 @@ BC250DXEv3SMUCuUnlockEntryPoint (
   EFI_PHYSICAL_ADDRESS  DmaPage;
 
   DEBUG ((DEBUG_INFO, "Bc250CuUnlock: entry\n"));
+  //
+  // Publish this driver's identity record for the telemetry driver before any
+  // early return.
+  //
+  if (mDriverInfoHandle == NULL) {
+    Status = gBS->InstallProtocolInterface (
+                    &mDriverInfoHandle,
+                    &gMeiMeiDXEv3DriverInfoProtocolGuid,
+                    EFI_NATIVE_INTERFACE,
+                    (VOID *)&mDriverInfo
+                    );
+    if (EFI_ERROR (Status)) {
+      DEBUG ((DEBUG_ERROR, "Bc250CuUnlock: driver info install failed: %r\n", Status));
+    }
+  }
+
 
   if (mCuProtocolHandle == NULL) {
     mCuProtocol.GetBaseline     = MeiMeiDxEv3GetCuBaseline;

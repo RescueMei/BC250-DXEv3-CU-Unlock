@@ -31,6 +31,7 @@
   UefiRuntimeServicesTableLib
 
 [Protocols]
+  gMeiMeiDXEv3DriverInfoProtocolGuid
   gMeiMeiDXEv3CuUnlockProtocolGuid
   gMeiMeiDXEv3SmuUnlockProtocolGuid
 

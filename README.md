@@ -81,6 +81,8 @@ Driver-owned persisted records (same vendor GUID and attributes):
 
 ## Protocols
 
+Also publishes `gMeiMeiDXEv3DriverInfoProtocolGuid` with its name, version, module GUID, config schema, and payload version for the `BC250-DXEv3-Driver-Info` telemetry driver.
+
 `gMeiMeiDXEv3CuUnlockProtocolGuid`
 (`3B6F9C24-7D51-4A8E-B2C3-1F0D6E8A4417`), header
 `<MeiMeiDXEv3CuUnlockProtocol.h>`.
