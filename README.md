@@ -135,7 +135,7 @@ Output:
 
 ## Validation
 
-2026-11-24, eight-driver stack, configured ceiling 2100 MHz: `DEPLOY_OK`,
+2026-11-25, nine-driver stack, configured ceiling 2100 MHz: `DEPLOY_OK`,
 40 CUs enumerated, actual clock 2100 MHz sustained, 82 C peak, 0 ring timeouts,
 0 C2P timeouts, board reachable after 60 s Valley + 60 s Superposition. See
 [COMPLIANCE.md](COMPLIANCE.md).
